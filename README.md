@@ -7,7 +7,8 @@ Answers four questions about a Linux host, in one HTML page:
 2. **Who granted it, and on what authority?** — approver, ticket, reason.
 3. **How long is it valid?** — expiry date, and what has already lapsed.
 4. **What have they actually run?** — recovered from the auth logs, so you can
-   see which grants are used and which have been dead for months.
+   see which grants are used and which have been dead for months. And, where
+   sudo session recording is on, **what they did inside a root shell.**
 
 It is **read-only by construction**. It never writes to `/etc`, never reloads
 sudo, never restarts a service. That is the whole point: an access review has
@@ -97,6 +98,7 @@ one.
 | **Findings** | Every issue with the reason it matters and the change that fixes it |
 | **Expiry** | What has lapsed, what lapses soon, what has no expiry recorded |
 | **Activity** | Commands per day, most-used commands, per-account usage, denials and auth failures |
+| **Recordings** | Recorded sudo sessions with their `sudoreplay` command, and the grants whose use leaves no usable audit trail |
 | **Rules** | The sudoers files as written, with owner, mode and SHA-256 per file |
 | **Aliases & defaults** | Alias definitions and every `Defaults` line |
 | **Method** | Exactly what was read, what was skipped, and the coverage limits |
@@ -104,6 +106,42 @@ one.
 The report renders in light and dark, prints cleanly, and severity is never
 carried by colour alone — every chip pairs its colour with a distinct glyph and
 the word itself.
+
+---
+
+## What sudo actually logs — and where it stops
+
+This tool reads what sudo already wrote; it does not hook or intercept
+anything. So it inherits sudo's own limits, and they are worth stating plainly:
+
+sudo logs the command it was **asked to run**, not what happened next.
+
+```
+sudo systemctl restart nginx   → fully described by its log line
+sudo su -                      → one log line for an entire root session
+sudo vim /etc/shadow           → logs the filename, not the edit, not the :!bash
+```
+
+Anything that hands the caller an interactive context — a shell, an editor, a
+pager, `docker exec`, an interpreter — is opaque. The report has a **Recordings**
+tab for exactly this: it lists every grant with that gap, and the fix.
+
+The fix is sudo's own I/O logging, which records the full terminal session:
+
+```
+%wheel ALL=(ALL) LOG_OUTPUT: ALL          # per-rule, the usual way
+Defaults!/bin/su   log_output             # or scoped to specific commands
+```
+
+Replay with `sudoreplay <id>`. The tool discovers those recordings under
+`/var/log/sudo-io`, links each to its replay command, and stops flagging the
+grants they cover. It reads only the small per-session metadata file — never
+the captured terminal streams, which contain typed passwords verbatim.
+
+Two further limits, stated in the report itself: if `Defaults !syslog` is set
+sudo records nothing (raised as a high-severity finding, rather than showing an
+empty chart), and a root-level attacker can edit the logs — so treat activity
+data as an operational signal, not forensic evidence.
 
 ---
 
@@ -137,6 +175,9 @@ the rule looks:
 - **Usage without a visible grant** — someone used sudo but no parsed rule
   explains it, which usually means an LDAP sudoers backend this run could not
   see.
+- **No usable audit trail** — the grant permits shells, editors or other
+  commands whose log entry does not show what was done, and session recording
+  is not enabled for it.
 
 Findings are grouped per rule and per reason: a rule listing eight `systemctl`
 commands is one problem, not eight.
@@ -159,6 +200,11 @@ sudo usage
   --no-journal            do not query journalctl
   --no-activity           sudoers only, skip logs entirely
 
+session recording
+  --iolog-dir DIR         sudo I/O log directory (default /var/log/sudo-io)
+  --no-iolog              do not look for recorded sudo sessions
+  --iolog-limit N         stop after N session records (default 5000)
+
 identity resolution
   --getent                also resolve groups through NSS (LDAP/SSSD/AD)
 
@@ -171,6 +217,9 @@ output
   --json PATH             machine-readable twin for pipelines
   --stdout                write HTML to stdout
   -q, --quiet             no terminal summary
+  --redact-commands       shorten logged commands to binary + first argument
+                          (the default; runtime arguments leak secrets)
+  --no-redact-commands    show full logged command lines
 
 checks
   --visudo-check          also run 'visudo -c' (read-only) and include it
@@ -201,7 +250,7 @@ is annotated in the convention it audits.
 ## Development
 
 ```bash
-make test        # 84 unit tests, no network, no root
+make test        # 115 unit tests, no network, no root
 make sample      # regenerate the sample log and build a sample report
 make lint        # pyflakes if available
 ```
@@ -215,6 +264,7 @@ sudotracker/
   annotations.py  the @granted-by / @expires comment convention
   nameservice.py  /etc/passwd, /etc/group, optional NSS top-up
   activity.py     journalctl + /var/log/secure|auth.log, incl. rotated .gz
+  iolog.py        recorded sudo sessions under /var/log/sudo-io
   risk.py         what a permitted command really grants
   analyze.py      expansion, correlation, findings
   report.py       self-contained HTML + JSON
@@ -235,6 +285,8 @@ Stated in the report itself, not just here:
   under-reported; `--getent` closes part of the gap.
 - **"Never used" means "not seen in the available logs"**, which log retention
   bounds. It is not proof of non-use.
+- **Command logging stops at the command.** Without `log_output`, what happened
+  inside a root shell is unrecoverable — by anything, not just by this tool.
 - **The report reflects one host.** Sudo grants that arrive via configuration
   management are only visible here once applied.
 

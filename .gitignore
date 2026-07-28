@@ -15,6 +15,7 @@ reports/
 
 # Regenerate with: python3 examples/generate_sample_log.py
 examples/sample-host/var/log/secure
+examples/sample-host/var/log/sudo-io/
 
 .venv/
 venv/

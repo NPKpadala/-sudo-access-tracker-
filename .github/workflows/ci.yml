@@ -45,6 +45,10 @@ jobs:
             echo "report contains an external reference" >&2
             exit 1
           fi
+      - name: Session recordings must be discovered and linked
+        run: |
+          grep -q 'sudoreplay 000001' build/sample-report.html
+          grep -q 'id="panel-recordings"' build/sample-report.html
       - uses: actions/upload-artifact@v4
         with:
           name: sample-report

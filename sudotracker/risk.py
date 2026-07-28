@@ -77,6 +77,23 @@ _register("network", "reads and writes arbitrary files over the network", [
     "wget", "rsh", "telnet", "tcpdump", "nmap", "smbclient",
 ])
 
+# Categories where the *logged command line does not tell you what happened*.
+# `sudo su -` is one auth-log entry covering an entire root session; `sudo vim`
+# logs the filename but neither the edit nor the `:!bash` that escaped to a
+# shell. These are the grants that need session recording (log_output) to be
+# auditable at all -- every other category is at least honestly described by
+# its own command line.
+OPAQUE_CATEGORIES = frozenset((
+    "all", "shell", "interpreter", "editor", "pager", "exec-wrapper",
+    "container", "service-manager", "package-manager", "wildcard-binary",
+))
+
+def is_opaque(command):
+    """True when the logged command name does not reveal what was done."""
+    category, _why = classify_command(command)
+    return category in OPAQUE_CATEGORIES
+
+
 # Sub-commands that make an otherwise-safe binary dangerous.
 RISKY_SUBCOMMANDS = {
     "systemctl": ("edit", "link", "set-property", "cat"),

@@ -5,7 +5,7 @@ BUILD := build
 .PHONY: help test sample report lint clean check-safety install
 
 help:
-	@echo "make test     - run the unit tests (no root, no network)"
+	@echo "make test     - run the 115 unit tests (no root, no network)"
 	@echo "make sample   - regenerate the sample log and build a sample report"
 	@echo "make lint     - pyflakes, if available"
 	@echo "make clean    - remove generated files"

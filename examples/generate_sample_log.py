@@ -17,6 +17,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TARGET = os.path.join(HERE, "sample-host", "var", "log", "secure")
+IOLOG = os.path.join(HERE, "sample-host", "var", "log", "sudo-io")
 
 # (user, weight, [(runas, command), ...])
 PROFILE = [
@@ -123,10 +124,52 @@ def main():
         for _stamp, text in lines:
             handle.write(text + "\n")
 
+    write_sessions(now)
+
     dormant = ", ".join(DORMANT)
     sys.stderr.write(
         "wrote %d lines to %s\n(accounts deliberately left with no activity: %s)\n"
         % (len(lines), TARGET, dormant))
+
+
+# Sessions that sudo recorded because the rule carried LOG_OUTPUT. These are
+# the only entries where "what did they actually do" has an answer.
+RECORDED = [
+    # (days_ago, id, user, runas, cwd, command, duration_seconds)
+    (2,  ("00", "00", "01"), "ravi",  "root", "/home/ravi",  "/bin/su -", 842.5),
+    (5,  ("00", "00", "02"), "priya", "root", "/home/priya", "/bin/su -", 141.0),
+    (9,  ("00", "00", "03"), "ravi",  "root", "/etc/nginx",
+     "/usr/bin/vim /etc/nginx/nginx.conf", 318.2),
+]
+
+
+def write_sessions(now):
+    """Write sudo I/O session records in the classic on-disk layout.
+
+    Only the metadata files are written. The real thing also contains ttyin /
+    ttyout captures of the terminal; those hold typed passwords verbatim, and
+    the tool deliberately never reads them, so there is nothing to fake.
+    """
+    for days_ago, parts, user, runas, cwd, command, duration in RECORDED:
+        stamp = now - datetime.timedelta(days=days_ago)
+        directory = os.path.join(IOLOG, *parts)
+        os.makedirs(directory, exist_ok=True)
+        with open(os.path.join(directory, "log"), "w",
+                  encoding="utf-8", newline="\n") as handle:
+            handle.write("%d:%s:%s::/dev/pts/1:40:140\n%s\n%s\n"
+                         % (int(stamp.timestamp()), user, runas, cwd, command))
+        # A plausible timing file: delays summing to the session duration.
+        steps = 40
+        with open(os.path.join(directory, "timing"), "w",
+                  encoding="utf-8", newline="\n") as handle:
+            for _ in range(steps):
+                handle.write("0 %.6f 64\n" % (duration / steps))
+        # Stand-ins for the captured streams, so has_output is realistic.
+        for name in ("ttyin", "ttyout"):
+            with open(os.path.join(directory, name), "w") as handle:
+                handle.write("")
+    with open(os.path.join(IOLOG, "seq"), "w") as handle:
+        handle.write("%s\n" % RECORDED[-1][1][-1])
 
 
 def _syslog_ts(stamp):

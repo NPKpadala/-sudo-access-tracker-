@@ -111,7 +111,7 @@ def expand_runas_alias(parsed, name, depth=0):
 # --------------------------------------------------------------------------
 
 def analyze(parsed, nameservice, activity=None, today=None,
-            expiry_warn_days=30, stale_days=90):
+            expiry_warn_days=30, stale_days=90, iolog=None):
     analysis = Analysis()
     analysis.today = today or datetime.date.today()
 
@@ -120,10 +120,11 @@ def analyze(parsed, nameservice, activity=None, today=None,
     _defaults_findings(parsed, analysis)
     _file_findings(parsed, analysis)
     _parse_problem_findings(parsed, analysis)
+    _recording_findings(parsed, analysis, iolog)
     _build_people(analysis, activity, stale_days)
     if activity is not None:
         _activity_findings(analysis, activity, nameservice, stale_days)
-    _summarise(parsed, analysis, activity)
+    _summarise(parsed, analysis, activity, iolog)
     analysis.findings.sort(
         key=lambda f: (-severity_rank(f.severity), f.code, f.principal or ""))
     return analysis
@@ -500,6 +501,106 @@ def _file_findings(parsed, analysis):
                 source, None, "chmod 0440 and verify with 'visudo -c'."))
 
 
+def global_log_output(parsed):
+    """True when ``Defaults log_output`` is on for everything.
+
+    Returns ``(enabled, scoped)`` -- *scoped* lists any ``Defaults!CMND``
+    bindings that turn recording on for particular commands only.
+    """
+    enabled = False
+    scoped = []
+    for default in parsed.defaults:
+        for name, _op, _value in default.settings:
+            key = name.lstrip("!").lower()
+            if key != "log_output":
+                continue
+            if name.startswith("!"):
+                if default.scope == "global":
+                    enabled = False
+                continue
+            if default.scope in ("global", "user"):
+                enabled = True
+            else:
+                scoped.append(default)
+    return enabled, scoped
+
+
+def _recording_findings(parsed, analysis, iolog):
+    """Flag grants whose use cannot be reconstructed from the auth log alone.
+
+    This is the blind spot people are most often surprised by: `sudo su -`
+    writes a single log line and everything done in the resulting root shell
+    is invisible. sudo can record the whole session (log_output /
+    LOG_OUTPUT), so the finding is actionable rather than merely gloomy.
+    """
+    enabled, scoped = global_log_output(parsed)
+
+    for grant in analysis.grants:
+        rule = grant.rule
+        label = _principal_label(grant)
+        opaque = []
+        for spec in rule.commands:
+            if spec.negated or spec.tags.get("LOG_OUTPUT"):
+                continue
+            for command in expand_cmnd_alias(parsed, spec.command):
+                category, _why = risk_mod.classify_command(command)
+                if category in risk_mod.OPAQUE_CATEGORIES:
+                    opaque.append(command)
+        if not opaque or enabled:
+            continue
+
+        commands = sorted(set(opaque))
+        shell_like = any(risk_mod.classify_command(c)[0] in ("all", "shell")
+                         for c in commands)
+        analysis.add_finding(Finding(
+            "NO_SESSION_RECORDING", "high" if shell_like else "medium",
+            "Permitted commands leave no usable audit trail",
+            "%s may run %s, and sudo records only the command name. A root "
+            "shell writes one log line no matter what is typed in it, and an "
+            "editor logs the filename but not the edit -- so for these grants "
+            "the question \"what did they actually do\" currently has no "
+            "answer." % (label, _quote_list(commands)),
+            rule.source, label,
+            "Add the LOG_OUTPUT tag to these commands (or 'Defaults log_output' "
+            "for the rule) so the session is recorded and replayable with "
+            "sudoreplay."))
+        grant.risk = _worst(grant.risk, "medium")
+
+    if iolog is None:
+        return
+
+    if enabled and iolog.exists and not iolog.sessions:
+        analysis.add_finding(Finding(
+            "RECORDING_CONFIGURED_BUT_EMPTY", "high",
+            "Session recording is enabled but nothing has been recorded",
+            "'Defaults log_output' is set, yet %s contains no session records "
+            "for the audited window. Either recording is broken, the logs are "
+            "being rotated away, or somebody has removed them."
+            % iolog.directory,
+            None, None,
+            "Run a test command through sudo and confirm a new session appears "
+            "under the I/O log directory."))
+    elif enabled and not iolog.exists:
+        analysis.add_finding(Finding(
+            "RECORDING_DIRECTORY_MISSING", "high",
+            "Session recording is enabled but the log directory is absent",
+            "'Defaults log_output' is set but %s does not exist, so sessions "
+            "are not being kept." % iolog.directory,
+            None, None,
+            "Create the directory (or set iolog_dir) and verify with sudoreplay -l."))
+
+    if scoped and not enabled:
+        analysis.add_finding(Finding(
+            "RECORDING_PARTIAL", "info",
+            "Session recording is configured for some commands only",
+            "%d command-scoped 'Defaults log_output' setting(s) are present. "
+            "Recording applies to those commands; everything else is covered "
+            "by the command name alone." % len(scoped),
+            scoped[0].source, None,
+            "Confirm the scoped set matches the grants flagged as "
+            "NO_SESSION_RECORDING."))
+
+
 def _parse_problem_findings(parsed, analysis):
     for problem in parsed.problems:
         analysis.add_finding(Finding(
@@ -626,7 +727,7 @@ def _activity_findings(analysis, activity, nameservice, stale_days):
                 None, user, "Correlate with the login source."))
 
 
-def _summarise(parsed, analysis, activity):
+def _summarise(parsed, analysis, activity, iolog=None):
     counts = {}
     for finding in analysis.findings:
         counts[finding.severity] = counts.get(finding.severity, 0) + 1
@@ -645,6 +746,10 @@ def _summarise(parsed, analysis, activity):
                    if g.rule.annotations.expires is not None
                    and 0 <= (g.rule.annotations.expires - analysis.today).days <= 30)
     unannotated = sum(1 for g in analysis.grants if g.rule.annotations.is_empty())
+    unrecorded = len(set(
+        f.principal for f in analysis.findings
+        if f.code == "NO_SESSION_RECORDING"))
+    recording_on, _scoped = global_log_output(parsed)
 
     analysis.stats = {
         "files": len(parsed.files),
@@ -661,6 +766,9 @@ def _summarise(parsed, analysis, activity):
         "defaults": len(parsed.defaults),
         "findings": len(analysis.findings),
         "findings_by_severity": counts,
+        "unrecorded_grants": unrecorded,
+        "recording_enabled": recording_on,
+        "sessions_recorded": len(iolog.sessions) if iolog else 0,
         "sudo_events": activity.total() if activity else 0,
         "sudo_denied": activity.total("denied") if activity else 0,
         "active_users": len([u for u, v in (activity.by_user.items() if activity else [])

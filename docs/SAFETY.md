@@ -86,9 +86,17 @@ Treat it as confidential:
   anywhere, and it works on an air-gapped host.
 - It carries `<meta name="robots" content="noindex, nofollow">` in case someone
   drops it on an internal web server anyway.
-- Logged commands are truncated to binary plus first argument. Full argument
-  vectors routinely contain passwords, tokens and connection strings; including
-  them would turn the audit report into a secrets leak.
+- Logged commands are truncated to binary plus first argument, in the HTML and
+  the JSON alike. Full argument vectors routinely contain passwords, tokens and
+  connection strings; including them would turn the audit report into a secrets
+  leak. `--no-redact-commands` restores them for an investigation where the
+  arguments are the point — use it knowing what the output then contains.
+- **Session recordings are indexed, never copied.** Where sudo I/O logging is
+  enabled, the tool reads each session's small metadata file (who, what, when,
+  how long) and prints the `sudoreplay` command. It never opens `ttyin`,
+  `ttyout`, `stdin`, `stdout` or `stderr` — those hold the terminal capture,
+  including every password typed at a prompt during the session. A test asserts
+  those files are never opened.
 
 ## What it does not protect against
 

@@ -6,7 +6,7 @@ import os
 import socket
 import sys
 
-from . import __version__, activity as activity_mod
+from . import __version__, activity as activity_mod, iolog as iolog_mod
 from .analyze import analyze
 from .models import SEVERITIES, severity_rank
 from .nameservice import NameService
@@ -56,6 +56,16 @@ def build_parser():
     logs.add_argument("--no-activity", action="store_true",
                       help="skip log analysis entirely (sudoers only)")
 
+    recording = parser.add_argument_group("session recording")
+    recording.add_argument("--iolog-dir", default=iolog_mod.DEFAULT_IOLOG_DIR,
+                           metavar="DIR",
+                           help="sudo I/O log directory (default: %s)"
+                                % iolog_mod.DEFAULT_IOLOG_DIR)
+    recording.add_argument("--no-iolog", action="store_true",
+                           help="do not look for recorded sudo sessions")
+    recording.add_argument("--iolog-limit", type=int, default=5000, metavar="N",
+                           help="stop after N session records (default: 5000)")
+
     lookups = parser.add_argument_group("identity resolution")
     lookups.add_argument("--getent", action="store_true",
                          help="also resolve group membership through NSS "
@@ -77,6 +87,16 @@ def build_parser():
                         help="write the HTML report to stdout instead of a file")
     output.add_argument("-q", "--quiet", action="store_true",
                         help="suppress the terminal summary")
+    output.add_argument("--redact-commands", dest="redact", action="store_true",
+                        default=True,
+                        help="shorten logged commands to binary + first "
+                             "argument (the default)")
+    output.add_argument("--no-redact-commands", dest="redact",
+                        action="store_false",
+                        help="show full logged command lines. These can "
+                             "contain passwords typed as arguments -- use only "
+                             "when the arguments are what you are investigating, "
+                             "and handle the report accordingly")
 
     checks = parser.add_argument_group("checks")
     checks.add_argument("--visudo-check", action="store_true",
@@ -109,7 +129,7 @@ def _run_visudo(root):
     return (out + err).strip() or ("visudo -c exited %d" % code)
 
 
-def _summary(analysis, activity, host, output_path):
+def _summary(analysis, activity, host, output_path, sessions=None):
     stats = analysis.stats
     by_sev = stats.get("findings_by_severity", {})
     lines = [
@@ -129,6 +149,14 @@ def _summary(analysis, activity, host, output_path):
         lines.append("  sudo commands seen    : %d (%d denied) over %d days"
                      % (stats.get("sudo_events", 0), stats.get("sudo_denied", 0),
                         activity.window_days))
+    if sessions is not None:
+        lines.append("  no audit trail        : %d grant(s) permit commands "
+                     "whose log entry" % stats.get("unrecorded_grants", 0))
+        lines.append("                          does not show what was done")
+        lines.append("  sessions recorded     : %d%s"
+                     % (stats.get("sessions_recorded", 0),
+                        "" if stats.get("recording_enabled")
+                        else "  (log_output is not enabled)"))
     lines.append("  findings              : " + (", ".join(
         "%s %d" % (level, by_sev[level])
         for level in reversed(SEVERITIES) if by_sev.get(level)) or "none"))
@@ -159,14 +187,21 @@ def main(argv=None):
             log_paths=args.log or None,
             use_journal=not args.no_journal)
 
+    sessions = None
+    if not args.no_iolog:
+        sessions = iolog_mod.collect(root=args.root, iolog_dir=args.iolog_dir,
+                                     days=args.days, limit=args.iolog_limit)
+
     analysis = analyze(parsed, nameservice, collected,
                        expiry_warn_days=args.expiry_warn_days,
-                       stale_days=args.stale_days)
+                       stale_days=args.stale_days, iolog=sessions)
 
     context = {
         "parsed": parsed,
         "analysis": analysis,
         "activity": collected,
+        "iolog": sessions,
+        "redact_commands": args.redact,
         "hostname": host,
         "generated": generated,
         "root": args.root,
@@ -203,7 +238,8 @@ def main(argv=None):
         return EXIT_ERROR
 
     if not args.quiet and not args.stdout:
-        sys.stderr.write(_summary(analysis, collected, host, output_path))
+        sys.stderr.write(_summary(analysis, collected, host, output_path,
+                                  sessions))
 
     if args.fail_on != "none":
         threshold = severity_rank(args.fail_on)

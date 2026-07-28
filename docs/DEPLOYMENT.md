@@ -144,6 +144,51 @@ sudo.
 
 ---
 
+## Session recording (closing the root-shell gap)
+
+The auth log tells you `alice ran /bin/su -`. It cannot tell you what she did
+next — a root shell is one log line regardless of what is typed into it. If
+your app teams hold `ALL=(ALL) ALL`, that is most of their activity.
+
+sudo's own I/O logging records the full terminal session:
+
+```
+# Per-rule -- the usual approach, scoped to the grants that need it.
+%wheel     ALL=(ALL) LOG_OUTPUT: ALL
+appteam    ALL=(root) LOG_OUTPUT: /bin/su -, /bin/bash
+
+# Or globally, for everything.
+Defaults   log_output
+Defaults!/usr/bin/sudoreplay  !log_output   # don't record the replays
+Defaults!/usr/bin/reboot      !log_output
+```
+
+Replay a session with `sudoreplay <id>`; list them with `sudoreplay -l`.
+
+The report's **Recordings** tab lists discovered sessions with their replay
+command, and — more usefully — every grant that still has the gap, ranked with
+shells and `ALL` first. Point it at a non-default location with `--iolog-dir`.
+
+**Before enabling it globally, three things to weigh:**
+
+- **Storage.** A busy host generates a lot of terminal capture. Scope it to the
+  opaque grants (the ones the report flags) rather than everything, and rotate
+  `/var/log/sudo-io` deliberately.
+- **It captures typed passwords.** Anything typed at a prompt inside a recorded
+  session is in the capture, in clear. Treat `/var/log/sudo-io` as at least as
+  sensitive as `/etc/shadow`, and ship it off-host if you want it to survive an
+  attacker who reaches root.
+- **Tell people.** Recording an administrator's terminal session is monitoring
+  of a named individual. In most jurisdictions and most companies that needs to
+  be disclosed and usually agreed, not switched on quietly. Get it into the
+  access-request process rather than discovering the issue afterwards.
+
+`Defaults iolog_file`, `iolog_dir` and `log_input` tune what is captured;
+`log_input` records keystrokes too, and is where the password-capture concern
+is sharpest.
+
+---
+
 ## Retention and handling
 
 Reports are written `0600` and contain a complete privileged-access map.

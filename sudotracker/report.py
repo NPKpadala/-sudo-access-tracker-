@@ -47,6 +47,29 @@ def esc(text):
     return html.escape("" if text is None else str(text), quote=True)
 
 
+def redact_command(command, redact=True):
+    """Shorten a *logged* command to binary + first argument.
+
+    Argument vectors captured at runtime routinely contain passwords, tokens
+    and connection strings (``mysql -phunter2``, ``curl -H "Authorization:
+    ..."``). This report gets emailed and archived, so the full vector is
+    withheld by default; ``--no-redact-commands`` restores it for an
+    investigation where the arguments are the point.
+
+    This applies only to commands recovered from logs and session records.
+    Commands quoted from sudoers itself are configuration, not runtime input,
+    and are always shown in full -- redacting those would hide the very thing
+    being audited.
+    """
+    if not command:
+        return "—"
+    if not redact:
+        return command
+    from .activity import normalise_command
+    shortened = normalise_command(command)
+    return shortened + " …" if shortened != command.strip() else shortened
+
+
 # --------------------------------------------------------------------------
 # style + behaviour (inlined, no external assets)
 # --------------------------------------------------------------------------
@@ -540,6 +563,7 @@ def build_report(context):
     stats = analysis.stats
     host = context.get("hostname", "unknown-host")
     generated = context.get("generated", datetime.datetime.now())
+    redact = context.get("redact_commands", True)
 
     parts = ['<div class="wrap">']
     parts.append(_masthead(context, host, generated, stats))
@@ -548,7 +572,8 @@ def build_report(context):
     parts.append(_panel_people(analysis, activity, context))
     parts.append(_panel_findings(analysis))
     parts.append(_panel_expiry(analysis, context))
-    parts.append(_panel_activity(activity))
+    parts.append(_panel_activity(activity, redact))
+    parts.append(_panel_recordings(analysis, context.get("iolog"), parsed, redact))
     parts.append(_panel_rules(parsed, analysis))
     parts.append(_panel_config(parsed))
     parts.append(_panel_method(context, parsed, activity))
@@ -587,8 +612,9 @@ def _masthead(context, host, generated, stats):
 def _toolbar():
     tabs = [("overview", "Overview"), ("people", "Who has access"),
             ("findings", "Findings"), ("expiry", "Expiry"),
-            ("activity", "Activity"), ("rules", "Rules"),
-            ("config", "Aliases &amp; defaults"), ("method", "Method")]
+            ("activity", "Activity"), ("recordings", "Recordings"),
+            ("rules", "Rules"), ("config", "Aliases &amp; defaults"),
+            ("method", "Method")]
     buttons = "".join(
         '<button role="tab" data-tab="%s" aria-selected="false">%s</button>' % (key, label)
         for key, label in tabs)
@@ -631,6 +657,13 @@ def _panel_overview(context, analysis, activity, stats):
               "no approver, ticket or expiry recorded"),
         _tile("sudo commands observed", stats.get("sudo_events", 0),
               "%d denied" % stats.get("sudo_denied", 0)),
+        _tile("Grants with no audit trail", stats.get("unrecorded_grants", 0),
+              "log shows the command, not what was done",
+              "alert" if stats.get("unrecorded_grants") else "ok"),
+        _tile("Sessions recorded", stats.get("sessions_recorded", 0),
+              "replayable with sudoreplay"
+              if stats.get("sessions_recorded")
+              else "session recording is off"),
     ]
 
     severity_rows = [(level.title(), by_sev.get(level, 0)) for level in SEVERITY_ORDER]
@@ -901,7 +934,7 @@ def _panel_expiry(analysis, context):
             'should already have been removed.</p>%s</section>' % body)
 
 
-def _panel_activity(activity):
+def _panel_activity(activity, redact=True):
     if activity is None:
         return ('<section class="panel" id="panel-activity">'
                 '<h2>sudo usage</h2>'
@@ -929,7 +962,7 @@ def _panel_activity(activity):
             % (esc(event.timestamp.strftime("%Y-%m-%d %H:%M")
                    if event.timestamp else "—"),
                esc(event.user), _chip("high", event.outcome),
-               esc(event.command or "—")))
+               esc(redact_command(event.command, redact))))
 
     source_rows = "".join(
         '<tr><td class="mono">%s</td><td>%s</td><td class="num">%d</td>'
@@ -943,10 +976,11 @@ def _panel_activity(activity):
     return (
         '<section class="panel" id="panel-activity">'
         '<h2>What was actually run</h2>'
-        '<p class="hint">Recovered from the system auth logs. Commands are '
-        'shown as binary plus first argument &mdash; full argument vectors '
-        'routinely contain passwords and tokens, so they are deliberately not '
-        'reproduced here.</p>'
+        '<p class="hint">Recovered from the system auth logs. %s</p>'
+        '<p class="hint">Bear in mind what sudo logs: the command it was '
+        '<em>asked to run</em>, not what happened next. <code>sudo su -</code> '
+        'is one line covering an entire root session. See the Recordings tab '
+        'for which grants have that gap closed.</p>'
         '<div class="card">%s</div>'
         '<h3>Most-used commands</h3>%s'
         '<h3>Per-account usage</h3>'
@@ -968,13 +1002,121 @@ def _panel_activity(activity):
         '<th class="nosort">Lines</th><th class="nosort">Events</th>'
         '<th class="nosort">Status</th></tr></thead><tbody>%s</tbody></table></div>'
         '</section>'
-        % (column_chart(daily_pairs),
+        % ("Commands are shown as binary plus first argument &mdash; full "
+           "argument vectors routinely contain passwords and tokens, so they "
+           "are withheld by default (<code>--no-redact-commands</code> shows "
+           "them in full)." if redact else
+           "Full command lines are shown (<code>--no-redact-commands</code>). "
+           "These may contain passwords or tokens that were typed as "
+           "arguments &mdash; handle this report accordingly.",
+           column_chart(daily_pairs),
            horizontal_bars(activity.top_commands),
            "".join(user_rows) or
            '<tr><td colspan="7" class="empty">No sudo usage found in the window.</td></tr>',
            "".join(failure_rows) or
            '<tr><td colspan="4" class="empty">No denied or failed attempts.</td></tr>',
            source_rows))
+
+
+def _panel_recordings(analysis, iolog, parsed, redact=True):
+    """Session recordings: the only view that shows what happened *inside*
+    a root shell."""
+    from .analyze import global_log_output
+    enabled, scoped = global_log_output(parsed)
+    # Recording is also turned on per-rule with the LOG_OUTPUT tag, which is
+    # the more common way to do it -- reporting only on Defaults would call a
+    # host "not recording" while it is demonstrably recording.
+    tagged = [rule for rule in parsed.rules
+              if any(spec.tags.get("LOG_OUTPUT") and not spec.negated
+                     for spec in rule.commands)]
+
+    gaps = [f for f in analysis.findings if f.code == "NO_SESSION_RECORDING"]
+    gap_rows = "".join(
+        '<tr><td>%s</td><td class="mono">%s</td><td>%s</td><td>%s</td></tr>'
+        % (_chip(f.severity), esc(f.principal or "—"),
+           esc(f.detail.split(" may run ", 1)[-1].split(", and sudo")[0]
+               if " may run " in f.detail else "—"),
+           _source_link(f.source))
+        for f in gaps)
+
+    if iolog is None:
+        session_block = ('<p class="empty">Session-recording discovery was '
+                         'disabled for this run (<code>--no-iolog</code>).</p>')
+    elif not iolog.exists:
+        session_block = (
+            '<p class="empty">No I/O log directory at <code>%s</code>. sudo is '
+            'not recording sessions on this host, so nothing that happened '
+            'inside a root shell can be reconstructed.</p>' % esc(iolog.directory))
+    elif not iolog.sessions:
+        session_block = (
+            '<p class="empty">The I/O log directory <code>%s</code> exists but '
+            'holds no sessions in the audited window.</p>' % esc(iolog.directory))
+    else:
+        rows = []
+        for s in iolog.sessions[:500]:
+            duration = ("%.0fs" % s.duration) if s.duration is not None else "—"
+            rows.append(
+                '<tr data-haystack="%s">'
+                '<td>%s</td><td class="mono">%s</td><td class="mono">%s</td>'
+                '<td class="mono">%s</td><td class="num">%s</td>'
+                '<td class="mono">%s</td></tr>'
+                % (esc(("%s %s" % (s.user or "", s.command or "")).lower()),
+                   esc(s.timestamp.strftime("%Y-%m-%d %H:%M")
+                       if s.timestamp else "—"),
+                   esc(s.user or "—"),
+                   esc(s.runas_user or "root"),
+                   esc(redact_command(s.command, redact)),
+                   esc(duration),
+                   esc(s.replay_command)))
+        session_block = (
+            '<div data-filter-scope><div class="filters">'
+            '<input type="search" placeholder="Filter sessions…" '
+            'aria-label="Filter sessions"><span class="count-note"></span></div>'
+            '<div class="table-scroll"><table data-sortable><thead><tr>'
+            '<th>When</th><th>Account</th><th>Ran as</th>'
+            '<th class="nosort">Command</th><th>Duration</th>'
+            '<th class="nosort">Replay with</th>'
+            '</tr></thead><tbody>%s</tbody></table></div></div>' % "".join(rows))
+
+    if enabled:
+        state = _chip("active", "Recording enabled for all sudo commands")
+    elif tagged or scoped:
+        state = _chip("expiring", "Recording enabled on %d rule%s only"
+                      % (len(tagged) + len(scoped),
+                         "" if len(tagged) + len(scoped) == 1 else "s"))
+    else:
+        state = _chip("expired", "Recording not enabled anywhere")
+
+    if tagged:
+        state += " " + _chip(
+            "permanent",
+            "%d rule%s carry LOG_OUTPUT" % (len(tagged),
+                                            "" if len(tagged) == 1 else "s"))
+
+    return (
+        '<section class="panel" id="panel-recordings">'
+        '<h2>Session recordings</h2>'
+        '<p class="hint">%s</p>'
+        '<p class="hint">sudo logs the command it was <em>asked</em> to run. '
+        'That is enough for <code>systemctl restart nginx</code> and useless '
+        'for <code>su -</code>: a root shell produces one log line no matter '
+        'what is typed into it, and an editor logs the filename but not the '
+        'edit nor the <code>:!bash</code> that escaped to a shell. '
+        '<code>log_output</code> closes that gap by recording the whole '
+        'terminal session, replayable with <code>sudoreplay</code>.</p>'
+        '<h3>Recorded sessions</h3>%s'
+        '<h3>Grants with no usable audit trail (%d)</h3>'
+        '<p class="hint">These permit commands whose log entry does not show '
+        'what was done. Adding <code>LOG_OUTPUT:</code> to the rule is the '
+        'fix &mdash; it changes nothing about who may run what.</p>'
+        '<div class="table-scroll"><table><thead><tr>'
+        '<th class="nosort">Severity</th><th class="nosort">Principal</th>'
+        '<th class="nosort">Commands</th><th class="nosort">Defined at</th>'
+        '</tr></thead><tbody>%s</tbody></table></div>'
+        '</section>'
+        % (state, session_block, len(gaps),
+           gap_rows or '<tr><td colspan="4" class="empty">Every opaque command '
+                       'is covered by session recording.</td></tr>'))
 
 
 def _panel_rules(parsed, analysis):
@@ -1140,6 +1282,15 @@ def build_json(context):
     """Machine-readable twin of the HTML report."""
     from . import __version__
     analysis = context["analysis"]
+    redact = context.get("redact_commands", True)
+
+    recording = context["iolog"].to_dict() if context.get("iolog") else None
+    if recording and redact:
+        # The JSON twin gets archived and fed to other tools, so it must not
+        # be the copy that leaks a password typed as an argument.
+        for session in recording["sessions"]:
+            session["command"] = redact_command(session["command"], True)
+
     payload = {
         "schema": "sudo-access-tracker/1",
         "tool_version": __version__,
@@ -1150,6 +1301,8 @@ def build_json(context):
         "sudoers": context["parsed"].to_dict(),
         "analysis": analysis.to_dict(),
         "activity": context["activity"].to_dict() if context.get("activity") else None,
+        "session_recording": recording,
+        "commands_redacted": redact,
         "nameservice_notes": context.get("nameservice_notes", []),
     }
     return json.dumps(payload, indent=2, sort_keys=False, default=str)

@@ -33,6 +33,14 @@ PLATFORM    ALL=(ALL:ALL) ALL
 # @expires:     2027-02-14
 DBA_TEAM    ALL=(DBRUN) DBTOOLS
 
-%wheel      ALL=(ALL) ALL
+# The wheel group can open a root shell, so the command name alone says
+# nothing about what was done. LOG_OUTPUT records the whole session, which is
+# what makes this grant auditable rather than merely logged.
+# @owner:       platform-engineering
+# @approver:    change-board
+# @ticket:      CHG-0002
+# @reason:      break-glass administrative access, fully recorded
+# @expires:     never
+%wheel      ALL=(ALL) LOG_OUTPUT: ALL
 
 #includedir /etc/sudoers.d
