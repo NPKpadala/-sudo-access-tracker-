@@ -1,0 +1,8 @@
+# @owner:       observability
+# @granted-by:  monitoring-platform
+# @ticket:      CHG-2210
+# @reason:      the agent collects disk and process metrics
+# @expires:     never
+
+nagios      ALL=(root) NOPASSWD: /usr/lib/nagios/plugins/check_disk, \
+                                 /usr/lib/nagios/plugins/check_procs

@@ -1,0 +1,14 @@
+# Temporary access for the payments migration.
+#
+# @owner:       payments-engineering
+# @granted-to:  payments application team
+# @granted-by:  s.kulkarni
+# @approver:    change-board
+# @granted-on:  2026-06-01
+# @expires:     2026-08-10
+# @ticket:      CHG-4471
+# @reason:      restart and inspect the payments service during the ledger migration
+
+%payments   ALL=(root) NOPASSWD: /bin/systemctl restart payments, \
+                                 /bin/systemctl status payments, \
+                                 /usr/bin/journalctl -u payments

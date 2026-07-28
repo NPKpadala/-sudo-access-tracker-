@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.8 is the oldest the GitHub runners still provide; the code itself
+        # targets 3.6 so it runs on a RHEL 8 system Python untouched.
+        python-version: ["3.8", "3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Syntax check
+        run: python -m compileall -q sudotracker tests examples
+
+  sample-report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build the sample report
+        run: |
+          python examples/generate_sample_log.py
+          python -m sudotracker \
+            --root examples/sample-host \
+            --hostname app-prod-web01 \
+            --output build/sample-report.html \
+            --json build/sample-report.json
+      - name: Report must make no external requests
+        run: |
+          if grep -Eq 'https?://|<link |src=' build/sample-report.html; then
+            echo "report contains an external reference" >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sample-report
+          path: build/sample-report.html

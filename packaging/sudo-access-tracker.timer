@@ -1,0 +1,13 @@
+[Unit]
+Description=Nightly sudo access review
+Documentation=https://github.com/NPKpadala/sudo-access-tracker/blob/main/docs/DEPLOYMENT.md
+
+[Timer]
+# Nightly, with jitter so a fleet does not stampede the directory server all
+# at the same second when --getent is enabled.
+OnCalendar=*-*-* 03:00:00
+RandomizedDelaySec=1800
+Persistent=yes
+
+[Install]
+WantedBy=timers.target

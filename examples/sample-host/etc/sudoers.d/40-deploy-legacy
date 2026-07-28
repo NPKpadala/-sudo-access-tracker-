@@ -1,0 +1,7 @@
+# Added by hand during the 2023 incident. Nobody has claimed it since.
+
+deploy      ALL=(ALL) NOPASSWD: /usr/bin/find, /bin/tar, ALL, !/bin/su
+
+jenkins     ALL=(root) NOPASSWD: /opt/ci/deploy.sh *
+buildbot    ALL=(root) SETENV: NOPASSWD: /usr/bin/make
+oldadmin    ALL=(ALL) ALL

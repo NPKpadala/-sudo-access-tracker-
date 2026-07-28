@@ -1,0 +1,48 @@
+[Unit]
+Description=sudo access review (read-only audit of sudoers and sudo usage)
+Documentation=https://github.com/NPKpadala/sudo-access-tracker/blob/main/docs/DEPLOYMENT.md
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/sudo-access-tracker/bin/sudo-access-tracker \
+    --days 90 \
+    --getent \
+    --output /var/lib/sudo-access-tracker/sudo-access-report.html \
+    --json /var/lib/sudo-access-tracker/sudo-access-report.json \
+    --quiet
+
+# The tool is read-only by design; these settings make that structural rather
+# than a matter of trusting the code. Even a bug cannot write to the
+# configuration being audited.
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/sudo-access-tracker
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+UMask=0077
+
+# Root is needed to read /etc/sudoers; CapabilityBoundingSet above keeps it to
+# the one capability that requires.
+User=root
+
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=600
+
+[Install]
+WantedBy=multi-user.target

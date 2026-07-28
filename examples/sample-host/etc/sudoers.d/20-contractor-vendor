@@ -1,0 +1,8 @@
+# @granted-by:  n.padala
+# @granted-on:  2026-03-02
+# @expires:     2026-05-01
+# @ticket:      INC-8821
+# @reason:      vendor engineer debugging the storage driver during the P1
+
+# NOTE: this grant lapsed on 2026-05-01 but the file was never removed.
+vendor_eng  ALL=(ALL) NOPASSWD: ALL

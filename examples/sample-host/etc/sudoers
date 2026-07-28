@@ -1,0 +1,38 @@
+# sudoers file for app-prod-web01
+# Managed by the platform team. Edit with visudo only.
+
+Defaults    env_reset
+Defaults    mail_badpass
+Defaults    secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Defaults    timestamp_timeout=15
+Defaults    logfile="/var/log/sudo.log"
+Defaults:jenkins !requiretty
+Defaults    env_keep += "LD_LIBRARY_PATH PROXY_URL"
+
+# Aliases
+User_Alias  PLATFORM = ravi, sneha, dmitri
+User_Alias  DBA_TEAM = arun, meera
+Runas_Alias DBRUN = postgres, oracle
+Cmnd_Alias  SERVICES = /bin/systemctl restart nginx, /bin/systemctl status nginx, \
+                       /bin/systemctl reload nginx
+Cmnd_Alias  DBTOOLS = /usr/bin/psql, /usr/bin/pg_dump
+Cmnd_Alias  READLOGS = /usr/bin/tail /var/log/app/*, /usr/bin/less
+
+# @owner:       platform-engineering
+# @granted-by:  change-board
+# @ticket:      CHG-0001
+# @reason:      standing administrative access for the platform on-call rota
+# @expires:     never
+root        ALL=(ALL:ALL) ALL
+PLATFORM    ALL=(ALL:ALL) ALL
+
+# @granted-by:  ravi
+# @granted-on:  2026-02-14
+# @ticket:      CHG-3390
+# @reason:      DBAs need to run maintenance as the database service accounts
+# @expires:     2027-02-14
+DBA_TEAM    ALL=(DBRUN) DBTOOLS
+
+%wheel      ALL=(ALL) ALL
+
+#includedir /etc/sudoers.d

@@ -1,0 +1,48 @@
+# Least-privilege access for the audit tool itself.
+#
+# Install with visudo, never by copying the file into place directly:
+#     visudo -c -f packaging/sudoers.d/sudo-access-tracker
+#     install -o root -g root -m 0440 \
+#         packaging/sudoers.d/sudo-access-tracker /etc/sudoers.d/
+#
+# ---------------------------------------------------------------------------
+# READ THIS BEFORE INSTALLING
+#
+# This is a chicken-and-egg grant: to audit sudo you must first be given
+# sudo. Everything below is a *read* -- but `cat` and `journalctl` are both
+# on this tool's own escalation list, and for good reason:
+#
+#   * /bin/cat /etc/sudoers lets the holder read any file they can name that
+#     path for -- but the rule pins the exact argument, so it does not.
+#   * journalctl invokes a pager, and a pager escapes to a shell. The rule
+#     therefore pins --no-pager. Do not relax that.
+#
+# So this grant is genuinely narrow, but only because every argument is
+# pinned. Widen any line here and you have handed out root.
+#
+# The honest alternative is to not install this at all: use
+# tools/collect-host.sh and run the analysis off-host, where the audited
+# machine grants nothing.
+# ---------------------------------------------------------------------------
+
+# @owner:      security-engineering
+# @approver:   change-board
+# @granted-by: security-engineering
+# @ticket:     REPLACE-WITH-YOUR-CHANGE-REFERENCE
+# @reason:     read-only privileged access review (sudo-access-tracker)
+# @expires:    never
+
+User_Alias  SUDO_AUDITORS = sudoaudit
+
+Cmnd_Alias  SUDO_AUDIT_READ = \
+    /bin/cat /etc/sudoers, \
+    /bin/cat /etc/sudoers.d/, \
+    /usr/bin/journalctl --no-pager -o short-iso --since * SYSLOG_IDENTIFIER=sudo, \
+    /usr/sbin/visudo -c
+
+SUDO_AUDITORS ALL=(root) NOPASSWD: SUDO_AUDIT_READ
+
+# Note: sudo matches command arguments with fnmatch, and a wildcard matches
+# '/' too. The --since wildcard above is the one loose argument here; it is
+# bounded by the surrounding literal arguments, which is why it is acceptable
+# and why nothing else in this file uses one.

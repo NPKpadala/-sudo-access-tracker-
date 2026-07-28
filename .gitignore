@@ -1,0 +1,24 @@
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Generated artefacts -- these contain a map of privileged access and must
+# never be committed.
+*-report.html
+*-report.json
+sudo-access-report.*
+collected/
+reports/
+
+# Regenerate with: python3 examples/generate_sample_log.py
+examples/sample-host/var/log/secure
+
+.venv/
+venv/
+.idea/
+.vscode/
+*.swp
+.DS_Store

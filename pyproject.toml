@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=45"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sudo-access-tracker"
+version = "1.0.0"
+description = "Read-only audit of who holds sudo, on whose authority, until when, and what they have run"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.6"
+keywords = ["sudo", "sudoers", "audit", "access-review", "security", "compliance"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Security",
+    "Topic :: System :: Systems Administration",
+]
+
+# No runtime dependencies, deliberately: this has to run on the system Python
+# of a locked-down host with no pip and no network.
+dependencies = []
+
+[project.scripts]
+sudo-access-tracker = "sudotracker.cli:main"
+
+[tool.setuptools]
+packages = ["sudotracker"]
